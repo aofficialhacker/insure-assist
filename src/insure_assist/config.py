@@ -44,6 +44,10 @@ class Settings(BaseSettings):
 
     embed_dimensions: int = Field(default=384, gt=0)
 
+    # Chunking (characters). bge-small reads at most 512 tokens (~2,000 chars), so stay well under.
+    chunk_size: int = Field(default=1200, ge=200, le=2000)
+    chunk_overlap: int = Field(default=150, ge=0)
+
     @property
     def embed_model_name(self) -> str:
         """The embedding model actually in use, whichever provider is selected."""
@@ -61,6 +65,9 @@ class Settings(BaseSettings):
     def _check_consistency(self) -> "Settings":
         if self.llm_provider == "google" and not self.google_api_key:
             raise ValueError("LLM_PROVIDER=google needs GOOGLE_API_KEY in .env")
+
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE")
 
         allowed = KNOWN_EMBED_DIMENSIONS.get(self.embed_model_name)
         if allowed and self.embed_dimensions not in allowed:
