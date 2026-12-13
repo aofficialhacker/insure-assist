@@ -26,6 +26,10 @@ def connect(*, vectors: bool = True) -> psycopg.Connection:
     )
     if vectors:
         register_vector(conn)
+        # With a WHERE filter (one plan), plain HNSW returns its nearest ~40 chunks *first* and
+        # filters *after*, which can leave too few matches. Iterative scan keeps searching the
+        # index until LIMIT is filled with rows that pass the filter (pgvector >= 0.8).
+        conn.execute("SET hnsw.iterative_scan = relaxed_order")
     return conn
 
 

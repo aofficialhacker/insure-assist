@@ -14,6 +14,7 @@ dependencies = [
     "langchain-core>=1.9.4",
     "langchain-google-genai>=4.6.0",
     "langchain-text-splitters>=1.2.0",
+    "langgraph>=1.3.3",
     "pgvector>=0.5.1",
     "psycopg[binary]>=3.3.10",
     "pydantic-settings>=2.16.4",
@@ -26,6 +27,7 @@ insure-assist-migrate = "insure_assist.db:main"
 insure-assist-ingest = "insure_assist.ingest:main"
 insure-assist-search = "insure_assist.search:main"
 insure-assist-ask = "insure_assist.answer:main"
+insure-assist-agent = "insure_assist.agent:main"
 
 [build-system]
 requires = ["uv_build>=0.13.15,<0.14.0"]

@@ -80,14 +80,19 @@ def keyword_search(conn: psycopg.Connection, question: str, k: int = 5) -> list[
 
 # Only our own constant is interpolated here; user text always goes in as a bound parameter.
 _HYBRID_SQL = f"""
-WITH vec AS (
+WITH scope AS (
+    -- Documents in scope: all of them, or only the plans asked for ("care/care-supreme", ...)
+    SELECT id FROM documents
+    WHERE %(plans)s::text[] IS NULL OR insurer || '/' || plan_name = ANY(%(plans)s::text[])
+),
+vec AS (
     -- Inner ORDER BY ... LIMIT uses the HNSW index; ranks are numbered afterwards
     SELECT id, row_number() OVER (ORDER BY dist) AS rnk
     FROM (
-        SELECT id, embedding <=> %(q)s AS dist
-        FROM chunks
-        WHERE embedding_model = %(model)s
-        ORDER BY embedding <=> %(q)s
+        SELECT c.id, c.embedding <=> %(q)s AS dist
+        FROM chunks c
+        WHERE c.embedding_model = %(model)s AND c.document_id IN (SELECT id FROM scope)
+        ORDER BY c.embedding <=> %(q)s
         LIMIT %(n)s
     ) t
 ),
@@ -96,7 +101,7 @@ kw AS (
     FROM (
         SELECT c.id, ts_rank_cd(c.tsv, q) AS rank
         FROM chunks c, {_KEYWORD_QUERY} q
-        WHERE c.tsv @@ q
+        WHERE c.tsv @@ q AND c.document_id IN (SELECT id FROM scope)
         ORDER BY rank DESC
         LIMIT %(n)s
     ) t
@@ -119,13 +124,17 @@ LIMIT %(k)s
 """  # noqa: S608
 
 
-def hybrid_search(conn: psycopg.Connection, question: str, k: int = 5) -> list[Hit]:
+def hybrid_search(
+    conn: psycopg.Connection, question: str, k: int = 5, plans: list[str] | None = None
+) -> list[Hit]:
+    """plans: optional plan ids ("care/care-supreme") to search within; None = all plans."""
     rows = conn.execute(
         _HYBRID_SQL,  # type: ignore[arg-type]  # constant SQL; user text only goes in as params
         {
             "q": _query_vector(question),
             "model": get_settings().embed_model_name,
             "text": question,
+            "plans": plans,
             "n": CANDIDATES,
             "rrf_k": RRF_K,
             "k": k,
@@ -134,9 +143,11 @@ def hybrid_search(conn: psycopg.Connection, question: str, k: int = 5) -> list[H
     return [Hit(*row) for row in rows]
 
 
-def reranked_search(conn: psycopg.Connection, question: str, k: int = 5) -> list[Hit]:
+def reranked_search(
+    conn: psycopg.Connection, question: str, k: int = 5, plans: list[str] | None = None
+) -> list[Hit]:
     """Hybrid search for a wide candidate set, then a cross-encoder picks the best k."""
-    candidates = hybrid_search(conn, question, get_settings().rerank_candidates)
+    candidates = hybrid_search(conn, question, get_settings().rerank_candidates, plans)
     if not candidates:
         return []
     scores = get_reranker().score(question, [h.content for h in candidates])
@@ -170,13 +181,20 @@ def main() -> None:
     parser.add_argument("question")
     parser.add_argument("--mode", choices=[*SEARCHES, "all"], default="reranked")
     parser.add_argument("--k", type=int, default=get_settings().top_k)
+    parser.add_argument(
+        "--plan", action="append", help="limit to a plan id, e.g. care/care-supreme (repeatable)"
+    )
     args = parser.parse_args()
 
     with connect() as conn:
         modes = list(SEARCHES) if args.mode == "all" else [args.mode]
         for mode in modes:
-            hits = SEARCHES[mode](conn, args.question, args.k)
-            print(f"\n=== {mode} search: {args.question!r}  ({len(hits)} hits)")
+            if mode in ("reranked", "hybrid"):
+                hits = SEARCHES[mode](conn, args.question, args.k, args.plan)
+            else:
+                hits = SEARCHES[mode](conn, args.question, args.k)
+            scope = f" in {args.plan}" if args.plan and mode in ("reranked", "hybrid") else ""
+            print(f"\n=== {mode} search{scope}: {args.question!r}  ({len(hits)} hits)")
             for i, h in enumerate(hits, 1):
                 ranks = ""
                 if mode == "hybrid":

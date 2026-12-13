@@ -9,9 +9,9 @@ def hit(page: int) -> Hit:
 
 
 def test_format_sources_numbers_and_labels_each_chunk() -> None:
-    text = format_sources([hit(11), hit(16)])
-    assert text.startswith("[1] (care / care-supreme, wording, page 11)\ntext on page 11")
-    assert "[2] (care / care-supreme, wording, page 16)" in text
+    text = format_sources([hit(11), hit(16)], name=lambda i, p: "Care Health Insurance Supreme")
+    assert text.startswith("[1] (Care Health Insurance Supreme, wording, page 11)\ntext on page 11")
+    assert "[2] (Care Health Insurance Supreme, wording, page 16)" in text
 
 
 def test_valid_citations_pass_cleanly() -> None:
