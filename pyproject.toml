@@ -1,0 +1,49 @@
+[project]
+name = "insure-assist"
+version = "0.1.0"
+description = "Insurance policy assistant on AWS: LangGraph agent with hybrid RAG on pgvector, Claude and Titan via Amazon Bedrock"
+readme = "README.md"
+authors = [
+    { name = "Vishal Gor", email = "59482794+aofficialhacker@users.noreply.github.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "boto3>=1.44.23",
+    "psycopg[binary]>=3.3.10",
+    "pydantic-settings>=2.16.4",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.15,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.uv]
+# uv's cache is on C: and the project on D:, so hardlinks are impossible; copy quietly
+link-mode = "copy"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# E/F: errors and pyflakes, I: import order, UP: modern syntax,
+# B: likely bugs, S: security (bandit), SIM: simplifications
+select = ["E", "F", "I", "UP", "B", "S", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]  # assert is how pytest works
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "integration: needs real services (Docker Postgres or AWS); skipped unless selected",
+]

@@ -1,0 +1,42 @@
+# --- Secrets and local config (never commit) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.aws/
+
+# --- Private notes (account ids, support cases, plans) ---
+private/
+
+# --- Data: public PDFs are downloaded locally, listed in data/SOURCES.md ---
+data/raw/
+data/processed/
+
+# --- Python ---
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# --- Terraform (state holds resource details and sometimes secrets) ---
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+*.tfvars
+!*.tfvars.example
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
