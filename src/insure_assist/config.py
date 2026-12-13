@@ -45,6 +45,11 @@ class Settings(BaseSettings):
 
     embed_dimensions: int = Field(default=384, gt=0)
 
+    # Retrieval: hybrid search fetches rerank_candidates chunks, the reranker keeps the best top_k
+    local_rerank_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"
+    rerank_candidates: int = Field(default=20, ge=1, le=100)
+    top_k: int = Field(default=5, ge=1, le=20)
+
     # Chunking (characters). bge-small reads at most 512 tokens (~2,000 chars), so stay well under.
     chunk_size: int = Field(default=1200, ge=200, le=2000)
     chunk_overlap: int = Field(default=150, ge=0)

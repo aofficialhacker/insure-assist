@@ -1,12 +1,13 @@
 """Retrieval over the chunks table.
 
-    uv run insure-assist-search "Is cataract surgery covered?"            # hybrid (default)
-    uv run insure-assist-search "room rent" --mode all                    # compare all three
+    uv run insure-assist-search "ambulance charges covered"              # reranked (default)
+    uv run insure-assist-search "room rent" --mode all                   # compare all four
     uv run insure-assist-search "room rent" --mode keyword --k 3
 
-vector  : meaning-based, pgvector cosine distance on the HNSW index
-keyword : word-based, Postgres full-text search (stemmed English, ranked by ts_rank_cd)
-hybrid  : both lists fused with Reciprocal Rank Fusion (RRF)
+vector   : meaning-based, pgvector cosine distance on the HNSW index
+keyword  : word-based, Postgres full-text search (stemmed English, ranked by ts_rank_cd)
+hybrid   : both lists fused with Reciprocal Rank Fusion (RRF)
+reranked : hybrid top RERANK_CANDIDATES, reordered by a cross-encoder, best TOP_K kept
 """
 
 import argparse
@@ -18,6 +19,7 @@ from pgvector import Vector
 from insure_assist.config import get_settings
 from insure_assist.db import connect
 from insure_assist.embeddings import get_embeddings
+from insure_assist.rerank import get_reranker
 
 # Keyword query: every word must appear (AND). Tried OR first: Postgres ts_rank has no IDF, so
 # common words ("covered", "surgery") flooded the keyword list with noise and pushed the real
@@ -45,6 +47,7 @@ class Hit:
     score: float
     vector_rank: int | None = None  # filled by hybrid search: where each method ranked it
     keyword_rank: int | None = None
+    hybrid_rank: int | None = None  # filled by reranked search: position before reranking
 
     @property
     def citation(self) -> str:
@@ -131,14 +134,42 @@ def hybrid_search(conn: psycopg.Connection, question: str, k: int = 5) -> list[H
     return [Hit(*row) for row in rows]
 
 
-SEARCHES = {"hybrid": hybrid_search, "vector": vector_search, "keyword": keyword_search}
+def reranked_search(conn: psycopg.Connection, question: str, k: int = 5) -> list[Hit]:
+    """Hybrid search for a wide candidate set, then a cross-encoder picks the best k."""
+    candidates = hybrid_search(conn, question, get_settings().rerank_candidates)
+    if not candidates:
+        return []
+    scores = get_reranker().score(question, [h.content for h in candidates])
+    for position, (hit, score) in enumerate(zip(candidates, scores, strict=True), start=1):
+        hit.hybrid_rank = position
+        hit.score = score
+    return sorted(candidates, key=lambda h: h.score, reverse=True)[:k]
+
+
+def snippet(content: str, question: str, width: int = 220) -> str:
+    """The part of a chunk around the first question word it contains (for human review)."""
+    text = " ".join(content.split())
+    lower = text.lower()
+    words = sorted((w.strip("?.,'\"").lower() for w in question.split()), key=len, reverse=True)
+    positions = [lower.find(w) for w in words if len(w) > 3 and w in lower]
+    start = max(0, positions[0] - width // 3) if positions else 0
+    prefix = "..." if start else ""
+    return f"{prefix}{text[start : start + width]}..."
+
+
+SEARCHES = {
+    "reranked": reranked_search,
+    "hybrid": hybrid_search,
+    "vector": vector_search,
+    "keyword": keyword_search,
+}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Search the policy chunks")
     parser.add_argument("question")
-    parser.add_argument("--mode", choices=[*SEARCHES, "all"], default="hybrid")
-    parser.add_argument("--k", type=int, default=5)
+    parser.add_argument("--mode", choices=[*SEARCHES, "all"], default="reranked")
+    parser.add_argument("--k", type=int, default=get_settings().top_k)
     args = parser.parse_args()
 
     with connect() as conn:
@@ -150,8 +181,10 @@ def main() -> None:
                 ranks = ""
                 if mode == "hybrid":
                     ranks = f"  (vector #{h.vector_rank or '-'}, keyword #{h.keyword_rank or '-'})"
-                preview = h.content[:160].replace("\n", " ")
-                print(f"{i}. [{h.score:.4f}] {h.citation}{ranks}\n   {preview}...")
+                elif mode == "reranked":
+                    ranks = f"  (was hybrid #{h.hybrid_rank})"
+                print(f"{i}. [{h.score:.4f}] {h.citation}{ranks}")
+                print(f"   {snippet(h.content, args.question)}")
 
 
 if __name__ == "__main__":
