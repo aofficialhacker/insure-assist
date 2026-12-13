@@ -23,7 +23,13 @@ from pgvector import Vector
 from insure_assist.config import Settings, get_settings
 from insure_assist.db import connect
 from insure_assist.embeddings import get_embeddings
-from insure_assist.loading import file_sha256, load_pdf, parse_file_name, split_documents
+from insure_assist.loading import (
+    PIPELINE_VERSION,
+    file_sha256,
+    load_pdf,
+    parse_file_name,
+    split_documents,
+)
 
 
 @dataclass
@@ -35,10 +41,15 @@ class IngestResult:
 
 
 def _is_current(
-    conn: psycopg.Connection, doc_id: int, sha256: str, stored_sha: str, model: str
+    conn: psycopg.Connection,
+    doc_id: int,
+    sha256: str,
+    stored_sha: str,
+    stored_pipeline: int,
+    model: str,
 ) -> bool:
-    """True when the file and the embedding model are both unchanged since the last ingest."""
-    if sha256 != stored_sha:
+    """True when the file, the processing code and the embedding model are all unchanged."""
+    if sha256 != stored_sha or stored_pipeline != PIPELINE_VERSION:
         return False
     row = conn.execute(
         "SELECT count(*) > 0 AND bool_and(embedding_model = %s) FROM chunks WHERE document_id = %s",
@@ -56,9 +67,13 @@ def ingest_file(
     model = s.embed_model_name
 
     existing = conn.execute(
-        "SELECT id, sha256 FROM documents WHERE file_name = %s", (path.name,)
+        "SELECT id, sha256, pipeline_version FROM documents WHERE file_name = %s", (path.name,)
     ).fetchone()
-    if existing and not force and _is_current(conn, existing[0], sha256, existing[1], model):
+    if (
+        existing
+        and not force
+        and _is_current(conn, existing[0], sha256, existing[1], existing[2], model)
+    ):
         return IngestResult(path.name, "skipped")
 
     pages = load_pdf(path)
@@ -70,9 +85,17 @@ def ingest_file(
         if existing:
             conn.execute("DELETE FROM documents WHERE id = %s", (existing[0],))  # cascades
         doc_row = conn.execute(
-            "INSERT INTO documents (file_name, sha256, insurer, plan_name, doc_type, page_count)"
-            " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
-            (path.name, sha256, info.insurer, info.plan_name, info.doc_type, len(pages)),
+            "INSERT INTO documents (file_name, sha256, insurer, plan_name, doc_type, page_count,"
+            " pipeline_version) VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            (
+                path.name,
+                sha256,
+                info.insurer,
+                info.plan_name,
+                info.doc_type,
+                len(pages),
+                PIPELINE_VERSION,
+            ),
         ).fetchone()
         assert doc_row is not None  # noqa: S101  # RETURNING always yields a row
         with conn.cursor() as cur:

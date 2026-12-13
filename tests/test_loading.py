@@ -3,7 +3,34 @@
 import pytest
 from langchain_core.documents import Document
 
-from insure_assist.loading import clean_pages, order_blocks, parse_file_name, split_documents
+from insure_assist.loading import (
+    clean_pages,
+    line_text,
+    order_blocks,
+    parse_file_name,
+    split_documents,
+)
+
+
+def chars(spec: list[tuple[str, float, float]]) -> list[dict]:
+    """Fake PyMuPDF character dicts: (char, x0, x1)."""
+    return [{"c": c, "bbox": (x0, 0.0, x1, 10.0)} for c, x0, x1 in spec]
+
+
+def test_line_text_rejoins_letter_spaced_words() -> None:
+    # "t o  t h e": spaces between letters touch their neighbours; the word break leaves a gap
+    spec = [
+        ("t", 0, 2), (" ", 2, 4), ("o", 4, 6),
+        (" ", 8, 10),  # 2-point gap before it: real word break
+        ("t", 14, 16), (" ", 16, 18), ("h", 18, 20), (" ", 20, 22), ("e", 22, 24),
+    ]  # fmt: skip
+    assert line_text(chars(spec)) == "to the"
+
+
+@pytest.mark.parametrize("text", ["room rent limit", "this is a big cover", "Rs. 5 lakh"])
+def test_line_text_leaves_normal_text_alone(text: str) -> None:
+    spec = [(c, i * 2.0, i * 2.0 + 2) for i, c in enumerate(text)]  # no gaps anywhere
+    assert line_text(chars(spec)) == text
 
 
 def test_parse_file_name() -> None:

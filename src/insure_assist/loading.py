@@ -26,6 +26,11 @@ FILE_NAME_PATTERN = re.compile(
 PAGE_NUMBER_LINE = re.compile(r"^(page\s*)?\d{1,3}(\s*(of|/)\s*\d{1,3})?$", re.IGNORECASE)
 MIN_CHUNK_CHARS = 40  # drop fragments too short to answer anything
 
+# Bump whenever loading/cleaning/chunking logic changes: ingestion then reprocesses every file,
+# even though the PDFs themselves (and their SHA-256) did not change.
+#   1: first version   2: letter-spaced words rejoined from character positions
+PIPELINE_VERSION = 2
+
 
 @dataclass(frozen=True)
 class DocInfo:
@@ -82,13 +87,57 @@ def order_blocks(blocks: list[Block], page_width: float, gutter: float = 20.0) -
     return [b[4] for b in out]
 
 
+def line_text(chars: list[dict]) -> str:
+    """Text of one PDF line, repairing letter-spaced words.
+
+    Some PDFs store "t o t h e C o m p a n y" with a real space character between every
+    letter (sometimes one span per letter). Text alone cannot tell word breaks from letter
+    breaks, but positions can: a letter-space touches its neighbours (gap 0), while a word
+    break leaves a visible gap. A space is dropped only when both neighbours are lone single
+    characters and there is no visible gap, so real one-letter words ("is a big") are kept.
+    """
+    n = len(chars)
+
+    def is_space(i: int) -> bool:
+        return i < 0 or i >= n or chars[i]["c"] == " "
+
+    out = []
+    for i, ch in enumerate(chars):
+        if ch["c"] != " ":
+            out.append(ch["c"])
+            continue
+        gap_before = ch["bbox"][0] - chars[i - 1]["bbox"][2] if i > 0 else 0.0
+        gap_after = chars[i + 1]["bbox"][0] - ch["bbox"][2] if i + 1 < n else 0.0
+        between_lone_letters = (
+            not is_space(i - 1) and not is_space(i + 1) and is_space(i - 2) and is_space(i + 2)
+        )
+        if between_lone_letters and gap_before <= 0.5 and gap_after <= 0.5:
+            continue  # a letter-space, not a word break
+        out.append(" ")
+    return "".join(out)
+
+
+def page_blocks(page: pymupdf.Page) -> list[Block]:
+    """Text blocks with positions, built from per-character data (rawdict)."""
+    blocks: list[Block] = []
+    for block in page.get_text("rawdict")["blocks"]:
+        if block["type"] != 0:  # 1 = image
+            continue
+        lines = [
+            line_text([c for span in line["spans"] for c in span["chars"]])
+            for line in block["lines"]
+        ]
+        x0, y0, x1, y1 = block["bbox"]
+        blocks.append((x0, y0, x1, y1, "\n".join(lines)))
+    return blocks
+
+
 def read_pages(path: Path) -> list[str]:
     """Text of each page in reading order (column-aware)."""
     pages = []
     with pymupdf.open(path) as pdf:
         for page in pdf:
-            # "blocks" = paragraphs with their position; type 0 = text (1 would be an image)
-            blocks = [b[:5] for b in page.get_text("blocks") if b[6] == 0]
+            blocks = page_blocks(page)
             # One line per block: the PDF's hard line-wraps inside a paragraph are not meaning.
             # NFKC turns typographic ligatures ("ﬁ" U+FB01) back into plain letters ("fi"),
             # otherwise a keyword search for "benefit" never matches "beneﬁt".
