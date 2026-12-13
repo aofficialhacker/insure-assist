@@ -6,6 +6,7 @@ from langchain_core.documents import Document
 from insure_assist.loading import (
     clean_pages,
     line_text,
+    normalize_text,
     order_blocks,
     parse_file_name,
     split_documents,
@@ -15,6 +16,18 @@ from insure_assist.loading import (
 def chars(spec: list[tuple[str, float, float]]) -> list[dict]:
     """Fake PyMuPDF character dicts: (char, x0, x1)."""
     return [{"c": c, "bbox": (x0, 0.0, x1, 10.0)} for c, x0, x1 in spec]
+
+
+@pytest.mark.parametrize(
+    ("raw", "clean"),
+    [
+        ("Protect Beneﬁt", "Protect Benefit"),  # ligature
+        ("SI below `15 lac:\n up to `10,000", "SI below ₹15 lac: up to ₹10,000"),  # rupee font
+        ("use the `code` style", "use the `code` style"),  # a backtick not before a number stays
+    ],
+)
+def test_normalize_text(raw: str, clean: str) -> None:
+    assert normalize_text(raw) == clean
 
 
 def test_line_text_rejoins_letter_spaced_words() -> None:

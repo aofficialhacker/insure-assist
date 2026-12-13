@@ -37,13 +37,21 @@ class Settings(BaseSettings):
 
     # Google (stand-in chat model)
     google_api_key: SecretStr | None = None
-    google_chat_model: str = "gemini-2.5-flash"
+    # Name the exact model: "gemini-2.5-flash" became an alias Google serves with
+    # gemini-3.5-flash-lite, so an alias can silently change the model under you.
+    google_chat_model: str = "gemini-3.5-flash-lite"
 
     # Local (stand-in embedding model); downloaded once into model_cache_dir (git-ignored)
     local_embed_model: str = "BAAI/bge-small-en-v1.5"
     model_cache_dir: str = ".cache/models"
 
     embed_dimensions: int = Field(default=384, gt=0)
+
+    # Answer generation. Prices are USD per 1M tokens (input / output) for the chat model in use;
+    # check the provider's current list. gemini-3.5-flash-lite 0.30 / 2.50, Haiku 5.5 0.10 / 0.50
+    chat_price_input_per_mtok: float = Field(default=0.30, ge=0)
+    chat_price_output_per_mtok: float = Field(default=2.50, ge=0)
+    llm_timeout_seconds: float = Field(default=30, gt=0)
 
     # Retrieval: hybrid search fetches rerank_candidates chunks, the reranker keeps the best top_k
     local_rerank_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"

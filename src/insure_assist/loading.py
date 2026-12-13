@@ -29,7 +29,23 @@ MIN_CHUNK_CHARS = 40  # drop fragments too short to answer anything
 # Bump whenever loading/cleaning/chunking logic changes: ingestion then reprocesses every file,
 # even though the PDFs themselves (and their SHA-256) did not change.
 #   1: first version   2: letter-spaced words rejoined from character positions
-PIPELINE_VERSION = 2
+#   3: rupee sign repaired where an old font maps it to a backtick
+PIPELINE_VERSION = 3
+
+# Old Indian rupee fonts put the ₹ glyph on the backtick key: "`15 Lakh" means "₹15 Lakh"
+_BACKTICK_RUPEE = re.compile(r"`(?=\s?\d)")
+
+
+def normalize_text(text: str) -> str:
+    """Clean one paragraph of PDF text.
+
+    NFKC turns typographic ligatures ("ﬁ" U+FB01) back into plain letters ("fi"), otherwise a
+    keyword search for "benefit" never matches "beneﬁt". Hard line-wraps inside a paragraph
+    carry no meaning, so all whitespace collapses to single spaces.
+    """
+    text = unicodedata.normalize("NFKC", text)
+    text = _BACKTICK_RUPEE.sub("₹", text)
+    return " ".join(text.split())
 
 
 @dataclass(frozen=True)
@@ -138,13 +154,7 @@ def read_pages(path: Path) -> list[str]:
     with pymupdf.open(path) as pdf:
         for page in pdf:
             blocks = page_blocks(page)
-            # One line per block: the PDF's hard line-wraps inside a paragraph are not meaning.
-            # NFKC turns typographic ligatures ("ﬁ" U+FB01) back into plain letters ("fi"),
-            # otherwise a keyword search for "benefit" never matches "beneﬁt".
-            paragraphs = [
-                " ".join(unicodedata.normalize("NFKC", text).split())
-                for text in order_blocks(blocks, page.rect.width)
-            ]
+            paragraphs = [normalize_text(t) for t in order_blocks(blocks, page.rect.width)]
             pages.append("\n".join(p for p in paragraphs if p))
     return pages
 
