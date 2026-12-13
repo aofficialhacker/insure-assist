@@ -62,6 +62,12 @@ def main() -> None:
     done = migrate()
     print(f"Applied: {', '.join(done)}" if done else "Database is up to date.")
 
+    # The conversation-memory tables belong to LangGraph; it creates and upgrades them itself
+    from insure_assist.memory import setup  # local import: memory depends on this module
+
+    setup()
+    print("Conversation memory tables are ready.")
+
 
 if __name__ == "__main__":
     main()
