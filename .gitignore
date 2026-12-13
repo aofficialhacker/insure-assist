@@ -8,6 +8,7 @@
 
 # --- Private notes (account ids, support cases, plans) ---
 private/
+CLAUDE.md
 
 # --- Data: public PDFs are downloaded locally, listed in data/SOURCES.md ---
 data/raw/
