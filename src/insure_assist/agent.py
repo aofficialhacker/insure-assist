@@ -26,10 +26,11 @@ from typing import Annotated, Literal, TypedDict
 
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
-from langgraph.types import Send
+from langgraph.types import Command, Send, interrupt
 from pydantic import BaseModel, Field
 
 from insure_assist.answer import (
@@ -45,11 +46,19 @@ from insure_assist.config import get_settings
 from insure_assist.db import connect
 from insure_assist.embeddings import get_embeddings
 from insure_assist.facts import FACTS
+from insure_assist.handover import create_request, mask_contact, normalize_contact
 from insure_assist.rerank import get_reranker
 from insure_assist.search import Hit, reranked_search
 from insure_assist.tools import lookup_plan_facts
 
-Route = Literal["policy_question", "compare_plans", "greeting", "clarify", "off_topic"]
+Route = Literal["policy_question", "compare_plans", "handover", "greeting", "clarify", "off_topic"]
+MAX_CONTACT_TRIES = 3  # how many times the handover asks for a valid phone/email
+
+HANDOVER_ASK = (
+    "I'll pass this to a person on our team. Please share a mobile number (10 digits) "
+    "or an email address where they can reach you."
+)
+HANDOVER_RETRY = "That doesn't look like a 10-digit mobile number or an email. Please try again."
 PER_PLAN_K = 3  # chunks kept from each plan when comparing plans
 MAX_REWRITES = 1  # how many times a failed search may be retried with a new query
 HISTORY_MESSAGES = 6  # how much of the conversation the router sees (3 question/answer pairs)
@@ -98,6 +107,9 @@ Then, for the standalone question, choose route:
   or claims, for one plan, a few named plans, or no particular plan.
 - compare_plans: asks to compare plans on a specific point, or asks about "each plan" or
   "all plans" (for example "room rent limit in each plan").
+- handover: the user needs a person, not documents: asks for an agent or a call back, wants to
+  file, track or dispute a claim, has a complaint, or asks about THEIR OWN policy, premium or
+  claim status (personal details the documents do not contain).
 - greeting: a greeting, thanks, or "what can you do?" with no insurance question in it.
 - clarify: too vague or subjective to answer from documents, such as "which plan is best?" or
   "should I buy this?" with no specific point to compare.
@@ -450,6 +462,34 @@ def refuse(state: AgentState) -> AgentState:
     return _reply(state, OFF_TOPIC)
 
 
+def handover(state: AgentState, config: RunnableConfig) -> AgentState:
+    """Pause the graph, ask for contact details, resume with the reply, record the request.
+
+    interrupt() saves the state and stops the run; the caller resumes it later with
+    Command(resume=<the user's reply>). On resume LangGraph runs this node again from the top,
+    and each interrupt() call returns its saved reply in order. So: no side effects before the
+    interrupts, and the request is written only after a valid contact arrived.
+    """
+    message = HANDOVER_ASK
+    for _ in range(MAX_CONTACT_TRIES):
+        reply = interrupt({"type": "handover", "message": message})
+        contact = normalize_contact(str(reply))
+        if contact:
+            thread_id = config["configurable"]["thread_id"]
+            request_id = create_request(thread_id, state["standalone_question"], contact)
+            text = (
+                f"Thanks. Request #{request_id} is created; someone will contact you at "
+                f"{mask_contact(contact)}. They can see this conversation, so you won't have "
+                "to repeat yourself."
+            )
+            return _reply(state, text) | {"answered_by": "human handover"}
+        message = HANDOVER_RETRY
+    return _reply(
+        state,
+        "I couldn't get a valid contact, so no request was created. You can ask again any time.",
+    )
+
+
 def greet(state: AgentState) -> AgentState:
     plans = "\n".join(f"- {p.display}" for p in get_plans().values())
     return _reply(state, GREETING.format(plans=plans))
@@ -462,7 +502,12 @@ def clarify(state: AgentState) -> AgentState:
 # ---------- routing functions (plain code, no LLM) ----------
 
 
-FIXED_REPLY_NODES = {"off_topic": "refuse", "greeting": "greet", "clarify": "clarify"}
+FIXED_REPLY_NODES = {
+    "off_topic": "refuse",
+    "greeting": "greet",
+    "clarify": "clarify",
+    "handover": "handover",
+}
 
 
 def after_router(state: AgentState) -> str:
@@ -513,6 +558,7 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None):  # noqa: ANN20
     graph.add_node("refuse", refuse)
     graph.add_node("greet", greet)
     graph.add_node("clarify", clarify)
+    graph.add_node("handover", handover)
     graph.add_node("facts_lookup", facts_lookup)
     graph.add_node("facts_answer", facts_answer)
 
@@ -599,11 +645,29 @@ def main() -> None:
             if not args.chat:
                 print(f"\nQ: {question}")
             started = time.perf_counter()
+            waiting = 0.0  # time spent waiting for the user is not system latency
             state = graph.invoke(new_turn(question), config)
-            print_turn(state, _ms(started))
+            # A paused graph returns its interrupt payload instead of a final answer: ask the
+            # user, then resume the SAME run from its checkpoint with their reply.
+            while state.get("__interrupt__"):
+                payload = state["__interrupt__"][0].value
+                print(f"\nAssistant: {payload['message']}")
+                asked = time.perf_counter()
+                reply = input("You: ").strip()
+                waiting += time.perf_counter() - asked
+                state = graph.invoke(Command(resume=reply), config)
+            print_turn(state, _ms(started + waiting))
             if not args.chat:
                 break
 
 
+def cli() -> None:
+    """Entry point: Ctrl+C or end of input leaves the chat cleanly, without a traceback."""
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        print("\nBye. The conversation is saved; continue it with --thread <id>.")
+
+
 if __name__ == "__main__":
-    main()
+    cli()

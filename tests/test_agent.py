@@ -132,6 +132,7 @@ def test_verified_facts_become_labelled_sources() -> None:
 
 
 def test_other_routes() -> None:
+    assert after_router({"question": "q", "route": "handover"}) == "handover"
     assert after_router({"question": "q", "route": "off_topic"}) == "refuse"
     assert after_router({"question": "q", "route": "greeting"}) == "greet"
     assert after_router({"question": "q", "route": "clarify"}) == "clarify"

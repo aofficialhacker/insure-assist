@@ -28,7 +28,7 @@ insure-assist-migrate = "insure_assist.db:main"
 insure-assist-ingest = "insure_assist.ingest:main"
 insure-assist-search = "insure_assist.search:main"
 insure-assist-ask = "insure_assist.answer:main"
-insure-assist-agent = "insure_assist.agent:main"
+insure-assist-agent = "insure_assist.agent:cli"
 insure-assist-facts = "insure_assist.facts:main"
 
 [build-system]
