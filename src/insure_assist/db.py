@@ -16,8 +16,14 @@ _MIGRATION_LOCK_ID = 7_310_001
 
 
 def connect(*, vectors: bool = True) -> psycopg.Connection:
-    """Open a connection. vectors=True teaches psycopg to send/receive pgvector values."""
-    conn = psycopg.connect(get_settings().database_url.get_secret_value(), connect_timeout=5)
+    """Open a connection. vectors=True teaches psycopg to send/receive pgvector values.
+
+    autocommit=True: each statement commits on its own unless it runs inside an explicit
+    `with conn.transaction():` block, which then is a real, independent transaction.
+    """
+    conn = psycopg.connect(
+        get_settings().database_url.get_secret_value(), connect_timeout=5, autocommit=True
+    )
     if vectors:
         register_vector(conn)
     return conn
