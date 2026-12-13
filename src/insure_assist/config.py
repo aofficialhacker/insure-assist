@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     chat_price_input_per_mtok: float = Field(default=0.30, ge=0)
     chat_price_output_per_mtok: float = Field(default=2.50, ge=0)
     llm_timeout_seconds: float = Field(default=30, gt=0)
+    # Client-side pacing, kept below the provider's limit (Gemini free tier: 15 requests/minute;
+    # raise it on a paid tier or on Bedrock once quotas are known)
+    llm_requests_per_minute: float = Field(default=12, gt=0)
+    llm_burst: int = Field(default=4, ge=1)  # calls allowed back to back (one agent turn)
 
     # Retrieval: hybrid search fetches rerank_candidates chunks, the reranker keeps the best top_k
     local_rerank_model: str = "Xenova/ms-marco-MiniLM-L-6-v2"

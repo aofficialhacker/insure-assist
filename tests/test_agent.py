@@ -7,6 +7,7 @@ from langgraph.types import Send
 from insure_assist import agent
 from insure_assist.agent import (
     MAX_REWRITES,
+    after_facts,
     after_grade,
     after_router,
     build_graph,
@@ -61,30 +62,73 @@ def test_graph_has_every_node() -> None:
         "refuse",
         "greet",
         "clarify",
+        "facts_lookup",
+        "facts_answer",
     }
     assert expected <= nodes
 
 
 def test_graph_edges_including_the_retry_loop() -> None:
     e = edges()
-    assert {("router", "retrieve"), ("router", "retrieve_plan"), ("router", "refuse")} <= e
+    assert {("router", "retrieve"), ("router", "facts_lookup"), ("router", "refuse")} <= e
+    assert {("facts_lookup", "facts_answer"), ("facts_lookup", "retrieve_plan")} <= e
     assert {("retrieve", "grade"), ("grade", "generate"), ("grade", "rewrite")} <= e
     assert ("rewrite", "retrieve") in e  # the loop
     assert ("retrieve_plan", "generate") in e  # fan-in
+    assert ("facts_answer", "__end__") in e
 
 
-def test_compare_route_fans_out_one_task_per_plan(monkeypatch) -> None:
+def test_compare_route_tries_the_facts_table_first() -> None:
+    assert after_router({"question": "q", "route": "compare_plans"}) == "facts_lookup"
+
+
+def row(plan_id: str, fact: str = "ped_waiting") -> dict:
+    return {
+        "plan_id": plan_id,
+        "plan": plan_id,
+        "value": "36 months",
+        "document": "d",
+        "page": 1,
+        "fact": fact,
+    }
+
+
+def two_plans(monkeypatch) -> None:
     monkeypatch.setattr(agent, "get_plans", lambda: {"a/x": None, "b/y": None})
-    sends = after_router({"question": "q", "route": "compare_plans", "search_query": "pe"})
+
+
+def test_facts_answer_when_every_plan_is_covered(monkeypatch) -> None:
+    two_plans(monkeypatch)
+    state = {"fact_keys": ["ped_waiting"], "fact_rows": [row("a/x"), row("b/y")]}
+    assert after_facts(state) == "facts_answer"
+
+
+def test_searches_only_the_plans_missing_a_fact(monkeypatch) -> None:
+    two_plans(monkeypatch)
+    state = {"fact_keys": ["ped_waiting"], "fact_rows": [row("a/x")], "search_query": "pe"}
+    sends = after_facts(state)
     assert isinstance(sends, list)
     assert all(isinstance(s, Send) and s.node == "retrieve_plan" for s in sends)
-    assert [s.arg["plan_id"] for s in sends] == ["a/x", "b/y"]
+    assert [s.arg["plan_id"] for s in sends] == ["b/y"]  # a/x is already verified
 
 
-def test_compare_route_uses_only_named_plans_when_given() -> None:
-    state = {"question": "q", "route": "compare_plans", "search_query": "pe", "plans": ["b/y"]}
-    sends = after_router(state)
-    assert [s.arg["plan_id"] for s in sends] == ["b/y"]
+def test_several_facts_need_every_pair_covered(monkeypatch) -> None:
+    two_plans(monkeypatch)
+    rows = [row("a/x", "room_rent"), row("b/y", "room_rent"), row("a/x", "copay")]
+    state = {"fact_keys": ["room_rent", "copay"], "fact_rows": rows, "search_query": "q"}
+    assert [s.arg["plan_id"] for s in after_facts(state)] == ["b/y"]  # b/y lacks copay
+
+
+def test_falls_back_to_search_when_no_tool_was_called() -> None:
+    state = {"fact_keys": [], "fact_rows": [], "search_query": "pe", "plans": ["b/y"]}
+    sends = after_facts(state)
+    assert [s.arg["plan_id"] for s in sends] == ["b/y"]  # only the plans asked about
+
+
+def test_verified_facts_become_labelled_sources() -> None:
+    hits = agent.fact_sources([row("care/care-supreme")])
+    assert hits[0].doc_type == "verified fact"
+    assert hits[0].content.startswith("VERIFIED FACT - Pre-existing disease waiting period")
 
 
 def test_other_routes() -> None:

@@ -9,8 +9,10 @@ START -> router --policy_question--> retrieve -> grade --relevant--------> gener
                                         ^            --none, 1st try--> rewrite --+
                                         +-------------------------------------------+
                                                      --none, retried--> generate ("not found")
-                --compare_plans--> Send x N -> retrieve_plan (parallel) -> generate
-                --off_topic------> refuse -> END
+                --compare_plans--> facts_lookup (LLM tool call) --all plans covered--> facts_answer
+                                                --otherwise--> Send x N -> retrieve_plan (parallel)
+                                                                              -> generate
+                --greeting / clarify / off_topic--> fixed reply -> END
 
 LLM calls decide (route, plans, standalone question, search query, relevant chunks, a better
 query); plain Python picks the path, so every step can be tested and traced. With a
@@ -42,8 +44,10 @@ from insure_assist.catalog import catalog_text, get_plans
 from insure_assist.config import get_settings
 from insure_assist.db import connect
 from insure_assist.embeddings import get_embeddings
+from insure_assist.facts import FACTS
 from insure_assist.rerank import get_reranker
 from insure_assist.search import Hit, reranked_search
+from insure_assist.tools import lookup_plan_facts
 
 Route = Literal["policy_question", "compare_plans", "greeting", "clarify", "off_topic"]
 PER_PLAN_K = 3  # chunks kept from each plan when comparing plans
@@ -151,6 +155,21 @@ class RewriteDecision(BaseModel):
     search_query: str
 
 
+FACTS_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            """You decide whether a question can be answered from a table of verified plan
+facts. For EACH fact the question asks about that the lookup_plan_facts tool describes, call the
+tool once with that fact (several facts: several calls). If the question asks about nothing the
+tool describes (other topics, or details the table would not hold), do not call the tool; just
+reply "no".""",
+        ),
+        ("human", "{question}"),
+    ]
+)
+
+
 # ---------- state ----------
 
 # (step name, input tokens, output tokens, USD) for every LLM call in a turn
@@ -179,7 +198,10 @@ class AgentState(TypedDict, total=False):
     rewrites: int
     hits: list[Hit]  # single-route results (replaced on each retry)
     plan_hits: Annotated[list[Hit], per_turn]  # compare route: parallel tasks append here
+    fact_keys: list[str]  # the facts the LLM asked the tool for (one call per fact)
+    fact_rows: list[dict]  # what the tool returned, each row tagged with its fact
     result: AnswerResult
+    answered_by: str  # "verified facts", "facts + documents", "documents" or "fixed reply"
     llm_usage: Annotated[list[Usage], per_turn]
     timings: Annotated[list[tuple[str, int]], per_turn]
 
@@ -194,6 +216,9 @@ def new_turn(question: str) -> AgentState:
         "search_query": "",
         "rewrites": 0,
         "hits": [],
+        "fact_keys": [],
+        "fact_rows": [],
+        "answered_by": "",
         "tried_queries": None,  # type: ignore[typeddict-item]  # None = reset (see per_turn)
         "plan_hits": None,  # type: ignore[typeddict-item]
         "llm_usage": None,  # type: ignore[typeddict-item]
@@ -321,11 +346,84 @@ def rewrite(state: AgentState) -> AgentState:
     }
 
 
+def facts_lookup(state: AgentState) -> AgentState:
+    """Tool calling: the LLM sees the tool's description and decides whether to use it."""
+    started = time.perf_counter()
+    s = get_settings()
+    model = build_chat_model(s).bind_tools([lookup_plan_facts])
+    message = (FACTS_PROMPT | model).invoke({"question": state["standalone_question"]})
+    usage = ("facts_lookup", *token_cost(getattr(message, "usage_metadata", None) or {}, s))
+    base: AgentState = {"llm_usage": [usage]}
+
+    # One call per fact; plans come from the router (already checked), not from the calls
+    facts = list(
+        dict.fromkeys(
+            c["args"].get("fact") for c in message.tool_calls if c["name"] == lookup_plan_facts.name
+        )
+    )
+    rows: list[dict] = []
+    called: list[str] = []
+    for fact in facts:
+        try:  # .invoke validates the arguments against the tool's schema
+            found = lookup_plan_facts.invoke({"fact": fact, "plans": state.get("plans") or None})
+        except ValueError:  # a fact name the tool does not know: skip that call
+            continue
+        called.append(fact)
+        rows += [{**r, "fact": fact} for r in found]
+    return {
+        **base,
+        "fact_keys": called,
+        "fact_rows": rows,
+        "timings": [("facts_lookup", _ms(started))],
+    }
+
+
+def missing_plans(state: AgentState) -> list[str]:
+    """Plans that lack a verified value for at least one fact asked about."""
+    wanted = state.get("plans") or list(get_plans())
+    have = {(r["plan_id"], r["fact"]) for r in state.get("fact_rows", [])}
+    keys = state.get("fact_keys", [])
+    return [p for p in wanted if any((p, f) not in have for f in keys)]
+
+
+def facts_answer(state: AgentState) -> AgentState:
+    """The answer straight from verified facts: exact, cited, no LLM writing."""
+    sections = []
+    for fact in state["fact_keys"]:
+        lines = [
+            f"- {r['plan']}: {r['value']} ({r['document']}, page {r['page']})"
+            for r in state["fact_rows"]
+            if r["fact"] == fact
+        ]
+        sections.append(f"{FACTS[fact].label}, from verified plan facts:\n" + "\n".join(lines))
+    text = "\n\n".join(sections)
+    result = AnswerResult(state["question"], text, found=True)
+    return {"result": result, "messages": [AIMessage(text)], "answered_by": "verified facts"}
+
+
+def fact_sources(rows: list[dict]) -> list[Hit]:
+    """Verified facts as sources for the answer model, so it uses them instead of re-deriving
+    those values from documents (or contradicting them)."""
+    hits = []
+    for r in rows:
+        insurer, plan_name = r["plan_id"].split("/")
+        content = (
+            f"VERIFIED FACT - {FACTS[r['fact']].label}: {r['value']}. "
+            f"(Checked by a person against {r['document']}, page {r['page']}.)"
+        )
+        hits.append(Hit(0, insurer, plan_name, "verified fact", r["page"], content, 1.0))
+    return hits
+
+
 def generate(state: AgentState) -> AgentState:
     question = state["standalone_question"]
+    answered_by = "documents"
     if state.get("route") == "compare_plans":
         # Parallel tasks finish in any order: sort so source numbering is stable
         hits = sorted(state.get("plan_hits", []), key=lambda h: (h.insurer, -h.score))
+        if state.get("fact_rows"):  # some facts were verified: they come first, as sources
+            hits = fact_sources(state["fact_rows"]) + hits
+            answered_by = "facts + documents"
         result = generate_answer(question, hits, compare=True)
     else:
         result = generate_answer(question, state.get("hits", []))
@@ -335,6 +433,7 @@ def generate(state: AgentState) -> AgentState:
         "messages": [AIMessage(result.answer)],
         "llm_usage": [usage],
         "timings": [("answer", result.llm_ms)],
+        "answered_by": answered_by,
     }
 
 
@@ -343,6 +442,7 @@ def _reply(state: AgentState, text: str) -> AgentState:
     return {
         "result": AnswerResult(state["question"], text, found=False),
         "messages": [AIMessage(text)],
+        "answered_by": "fixed reply",
     }
 
 
@@ -365,17 +465,30 @@ def clarify(state: AgentState) -> AgentState:
 FIXED_REPLY_NODES = {"off_topic": "refuse", "greeting": "greet", "clarify": "clarify"}
 
 
-def after_router(state: AgentState) -> str | list[Send]:
+def after_router(state: AgentState) -> str:
     if state["route"] in FIXED_REPLY_NODES:
         return FIXED_REPLY_NODES[state["route"]]
     if state["route"] == "compare_plans":
-        plan_ids = state.get("plans") or list(get_plans())
-        # Fan out: one task per plan, run in parallel; results meet again at generate
-        return [
-            Send("retrieve_plan", {"search_query": state["search_query"], "plan_id": p})
-            for p in plan_ids
-        ]
+        return "facts_lookup"  # try the verified facts table first
     return "retrieve"
+
+
+def fan_out(state: AgentState, plan_ids: list[str] | None = None) -> list[Send]:
+    """One retrieve_plan task per plan, run in parallel; results meet again at generate."""
+    plan_ids = plan_ids or state.get("plans") or list(get_plans())
+    return [
+        Send("retrieve_plan", {"search_query": state["search_query"], "plan_id": p})
+        for p in plan_ids
+    ]
+
+
+def after_facts(state: AgentState) -> str | list[Send]:
+    """All facts verified for all plans: exact answer. Some missing: search the documents only
+    for the plans that lack a fact (the verified ones still reach the answer as sources)."""
+    if not state.get("fact_keys"):
+        return fan_out(state)  # the tool was not used: plain document search
+    missing = missing_plans(state)
+    return "facts_answer" if not missing else fan_out(state, missing)
 
 
 def after_grade(state: AgentState) -> str:
@@ -400,11 +513,15 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None):  # noqa: ANN20
     graph.add_node("refuse", refuse)
     graph.add_node("greet", greet)
     graph.add_node("clarify", clarify)
+    graph.add_node("facts_lookup", facts_lookup)
+    graph.add_node("facts_answer", facts_answer)
 
     graph.add_edge(START, "router")
     graph.add_conditional_edges(
-        "router", after_router, ["retrieve", "retrieve_plan", *FIXED_REPLY_NODES.values()]
+        "router", after_router, ["retrieve", "facts_lookup", *FIXED_REPLY_NODES.values()]
     )
+    graph.add_conditional_edges("facts_lookup", after_facts, ["facts_answer", "retrieve_plan"])
+    graph.add_edge("facts_answer", END)
     graph.add_edge("retrieve", "grade")
     graph.add_conditional_edges("grade", after_grade, ["generate", "rewrite"])
     graph.add_edge("rewrite", "retrieve")  # the loop back
@@ -428,8 +545,11 @@ def print_turn(state: AgentState, total_ms: int) -> None:
     if state.get("standalone_question") and state["standalone_question"] != state["question"]:
         print(f"understood as: {state['standalone_question']}")
     print(f"route: {state['route']}   plans: {state.get('plans') or 'all'}")
-    if state["route"] not in FIXED_REPLY_NODES:
+    if state.get("fact_keys"):
+        print(f"tool calls: lookup_plan_facts for {state['fact_keys']}")
+    if state.get("plan_hits") or state.get("hits"):
         print(f"search queries tried: {state.get('tried_queries')}")
+    print(f"answered by: {state.get('answered_by') or '?'}")
     print(f"\nA: {r.answer}\n")
     if r.sources:
         print("Sources:")

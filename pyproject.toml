@@ -29,6 +29,7 @@ insure-assist-ingest = "insure_assist.ingest:main"
 insure-assist-search = "insure_assist.search:main"
 insure-assist-ask = "insure_assist.answer:main"
 insure-assist-agent = "insure_assist.agent:main"
+insure-assist-facts = "insure_assist.facts:main"
 
 [build-system]
 requires = ["uv_build>=0.13.15,<0.14.0"]

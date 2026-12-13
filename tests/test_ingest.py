@@ -30,8 +30,14 @@ def make_pdf(path: Path, text: str) -> None:
 @pytest.fixture
 def conn() -> Iterator[psycopg.Connection]:
     with connect() as c:
+        # Documents must belong to a catalog plan (foreign key), so register a test plan
+        c.execute(
+            "INSERT INTO plans (insurer, plan_name, insurer_display, plan_display)"
+            " VALUES ('testco', 'test-plan', 'Test Co', 'Test Plan') ON CONFLICT DO NOTHING"
+        )
         yield c
         c.execute("DELETE FROM documents WHERE file_name = %s", (TEST_FILE,))
+        c.execute("DELETE FROM plans WHERE insurer = 'testco' AND plan_name = 'test-plan'")
 
 
 def test_ingest_is_idempotent_and_replaces_changed_files(
