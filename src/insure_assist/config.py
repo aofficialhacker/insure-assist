@@ -1,0 +1,76 @@
+"""Application settings, loaded once from environment variables and the .env file.
+
+Every module reads config through get_settings(), never os.environ directly, so all settings
+are validated in one place at startup instead of failing halfway through a request.
+"""
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Vector sizes each embedding model can produce. The pgvector column must match.
+KNOWN_EMBED_DIMENSIONS: dict[str, set[int]] = {
+    "BAAI/bge-small-en-v1.5": {384},
+    "amazon.titan-embed-text-v2:0": {256, 512, 1024},
+}
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # Database
+    database_url: SecretStr
+
+    # AWS: in ECS/Lambda there is no profile; credentials come from the task/function IAM role
+    aws_profile: str | None = None
+    aws_region: str = "ap-south-1"
+
+    # Providers
+    llm_provider: Literal["google", "bedrock"] = "google"
+    embed_provider: Literal["local", "bedrock"] = "local"
+
+    # Bedrock (target)
+    bedrock_chat_model_id: str = "global.anthropic.claude-haiku-5-5"
+    bedrock_embed_model_id: str = "amazon.titan-embed-text-v2:0"
+
+    # Google (stand-in chat model)
+    google_api_key: SecretStr | None = None
+    google_chat_model: str = "gemini-2.5-flash"
+
+    # Local (stand-in embedding model)
+    local_embed_model: str = "BAAI/bge-small-en-v1.5"
+
+    embed_dimensions: int = Field(default=384, gt=0)
+
+    @property
+    def embed_model_name(self) -> str:
+        """The embedding model actually in use, whichever provider is selected."""
+        if self.embed_provider == "bedrock":
+            return self.bedrock_embed_model_id
+        return self.local_embed_model
+
+    @property
+    def chat_model_name(self) -> str:
+        if self.llm_provider == "bedrock":
+            return self.bedrock_chat_model_id
+        return self.google_chat_model
+
+    @model_validator(mode="after")
+    def _check_consistency(self) -> "Settings":
+        if self.llm_provider == "google" and not self.google_api_key:
+            raise ValueError("LLM_PROVIDER=google needs GOOGLE_API_KEY in .env")
+
+        allowed = KNOWN_EMBED_DIMENSIONS.get(self.embed_model_name)
+        if allowed and self.embed_dimensions not in allowed:
+            raise ValueError(
+                f"EMBED_DIMENSIONS={self.embed_dimensions} does not fit {self.embed_model_name}; "
+                f"allowed: {sorted(allowed)}"
+            )
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()  # type: ignore[call-arg]  # values come from env / .env
