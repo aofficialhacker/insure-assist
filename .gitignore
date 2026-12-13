@@ -13,6 +13,9 @@ private/
 data/raw/
 data/processed/
 
+# --- Downloaded models ---
+.cache/
+
 # --- Python ---
 .venv/
 __pycache__/

@@ -10,7 +10,7 @@ requires-python = ">=3.13"
 dependencies = [
     "boto3>=1.44.23",
     "fastembed>=0.9.1",
-    "langchain-community>=0.4.2",
+    "langchain-aws>=1.10.3",
     "langchain-core>=1.9.4",
     "langchain-text-splitters>=1.2.0",
     "pgvector>=0.5.1",
@@ -53,7 +53,8 @@ select = ["E", "F", "I", "UP", "B", "S", "SIM"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers"
+# Integration tests need real services/models; plain `pytest` skips them, CI stays fast
+addopts = "-ra --strict-markers -m 'not integration'"
 markers = [
     "integration: needs real services (Docker Postgres or AWS); skipped unless selected",
 ]

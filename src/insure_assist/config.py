@@ -39,8 +39,9 @@ class Settings(BaseSettings):
     google_api_key: SecretStr | None = None
     google_chat_model: str = "gemini-2.5-flash"
 
-    # Local (stand-in embedding model)
+    # Local (stand-in embedding model); downloaded once into model_cache_dir (git-ignored)
     local_embed_model: str = "BAAI/bge-small-en-v1.5"
+    model_cache_dir: str = ".cache/models"
 
     embed_dimensions: int = Field(default=384, gt=0)
 
