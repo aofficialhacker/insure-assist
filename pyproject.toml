@@ -1,11 +1,14 @@
 [project]
 name = "insure-assist"
 version = "0.1.0"
-description = "Insurance policy assistant on AWS: LangGraph agent with hybrid RAG on pgvector, Claude and Titan via Amazon Bedrock"
+description = "Agentic RAG assistant for health-insurance policies: LangGraph agent, hybrid retrieval on PostgreSQL + pgvector, tool calling over verified data"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Vishal Gor", email = "59482794+aofficialhacker@users.noreply.github.com" }
 ]
+keywords = ["rag", "langgraph", "langchain", "llm", "agents", "pgvector", "hybrid-search", "insurance"]
 requires-python = ">=3.13"
 dependencies = [
     "boto3>=1.44.23",
@@ -21,6 +24,10 @@ dependencies = [
     "pydantic-settings>=2.16.4",
     "pymupdf>=2.2",
 ]
+
+[project.urls]
+Repository = "https://github.com/aofficialhacker/insure-assist"
+Documentation = "https://github.com/aofficialhacker/insure-assist/tree/main/docs"
 
 [project.scripts]
 insure-assist-doctor = "insure_assist.doctor:main"
